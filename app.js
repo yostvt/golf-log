@@ -3524,7 +3524,7 @@ function ocrToCanvas(img, scale, sx, sy, sw, sh) {
   return c;
 }
 var OCR_RELAY_URL = "https://golf-log.pages.dev/api/vision";
-var APP_VERSION = "10132346";
+var APP_VERSION = "10260900";
 function haversineKm(lat1, lng1, lat2, lng2) {
   const R = 6371.0088, rad = Math.PI / 180;
   const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
@@ -6389,7 +6389,7 @@ function GolfTracker() {
       remainDist: remainDist || null,
       remainDistRaw: remainDistRaw != null ? remainDistRaw : null,
       note: shotNote
-    }, newDir && (currentCategory === "tee" || currentCategory === "approach") && (opt.id === "ok" || SUB_IDS.includes(opt.id)) ? { dir: newDir } : {});
+    }, newDir && newDir !== "NONE" && (currentCategory === "tee" || currentCategory === "approach") && (opt.id === "ok" || SUB_IDS.includes(opt.id)) ? { dir: newDir } : {});
     const nextShotNum = totalStrokes + totalShotCount + 1;
     let nextState;
     if (opt.nextState === "done") {
@@ -6507,6 +6507,7 @@ function GolfTracker() {
     if (!newResultId) return false;
     if (newResultId === "bad" && !newBadSubId) return false;
     if (newResultId !== "cupin" && !selectedClub) return false;
+    if ((currentCategory === "tee" || currentCategory === "approach") && (newResultId === "ok" || newResultId === "bad" && newBadSubId) && !newDir) return false;
     return true;
   })();
   const handleRecordNew = () => {
@@ -9999,15 +10000,16 @@ function GolfTracker() {
         justifyContent: "center",
         gap: "3px"
       } }, sel && "\u2713 ", o.label);
-    })), (currentCategory === "tee" || currentCategory === "approach") && (newResultId === "ok" || newResultId === "bad" && newBadSubId) && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "10px", marginTop: "8px", padding: "7px 10px", background: "#fefce8", border: "1px solid rgba(234,179,8,0.45)", borderRadius: "10px" } }, /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "11px", fontWeight: "700", color: "#a16207" } }, "\u30DF\u30B9\u306E\u65B9\u5411 ", /* @__PURE__ */ React.createElement("span", { style: { fontWeight: "400", color: "#94a3b8" } }, "\u4EFB\u610F")), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "14px", fontWeight: "800", color: newDir ? "#a16207" : "#cbd5e1", marginTop: "3px" } }, newDir ? SHOT_DIR_LABEL[newDir] : "\u2014")), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, 32px)", gridAutoRows: "26px", gap: "3px", flexShrink: 0 } }, SHOT_DIR_GRID.map((g, gi) => {
-      const on = g.k ? newDir === g.k : false;
+    })), (currentCategory === "tee" || currentCategory === "approach") && (newResultId === "ok" || newResultId === "bad" && newBadSubId) && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "10px", marginTop: "8px", padding: "7px 10px", background: "#fefce8", border: newDir ? "1px solid rgba(234,179,8,0.45)" : "1.5px solid rgba(239,68,68,0.45)", borderRadius: "10px" } }, /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "11px", fontWeight: "700", color: "#a16207" } }, "\u30DF\u30B9\u306E\u65B9\u5411 ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", color: "#f87171", fontWeight: "700", background: "rgba(239,68,68,0.1)", padding: "1px 5px", borderRadius: "4px" } }, "\u5FC5\u9808")), newDir ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "14px", fontWeight: "800", color: newDir === "NONE" ? "#64748b" : "#a16207", marginTop: "3px" } }, newDir === "NONE" ? "\u5165\u529B\u3057\u306A\u3044" : SHOT_DIR_LABEL[newDir]) : /* @__PURE__ */ React.createElement("div", { style: { fontSize: "11px", fontWeight: "700", color: "#ef4444", marginTop: "3px", lineHeight: 1.4 } }, "\u65B9\u5411\u3092\u9078\u3093\u3067\u304F\u3060\u3055\u3044", /* @__PURE__ */ React.createElement("br", null), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: "400", color: "#94a3b8" } }, "\u5165\u529B\u3057\u306A\u3044\u5834\u5408\u306F\u4E2D\u592E"))), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, 32px)", gridAutoRows: "26px", gap: "3px", flexShrink: 0 } }, SHOT_DIR_GRID.map((g, gi) => {
+      const key = g.k || "NONE";
+      const on = newDir === key;
       return /* @__PURE__ */ React.createElement(
         "button",
         {
           key: gi,
           type: "button",
-          "aria-label": g.k ? SHOT_DIR_LABEL[g.k] : "\u65B9\u5411\u306A\u3057",
-          onClick: () => setNewDir(g.k && newDir !== g.k ? g.k : null),
+          "aria-label": g.k ? SHOT_DIR_LABEL[g.k] : "\u5165\u529B\u3057\u306A\u3044",
+          onClick: () => setNewDir(newDir === key ? null : key),
           style: {
             padding: 0,
             display: "flex",
@@ -10017,7 +10019,7 @@ function GolfTracker() {
             cursor: "pointer",
             border: on ? "1.5px solid #eab308" : "1px solid #e2e8f0",
             background: on ? "#fef08a" : "#ffffff",
-            color: on ? "#a16207" : g.k ? "#64748b" : "#cbd5e1"
+            color: on ? "#a16207" : g.k ? "#64748b" : "#94a3b8"
           }
         },
         g.k ? /* @__PURE__ */ React.createElement("svg", { width: "14", height: "14", viewBox: "0 0 14 14", style: { transform: "rotate(" + g.deg + "deg)" }, "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M7 12 L7 2 M3 6 L7 2 L11 6", stroke: "currentColor", strokeWidth: "1.8", fill: "none", strokeLinecap: "round", strokeLinejoin: "round" })) : /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px" } }, "\u306A\u3057")
