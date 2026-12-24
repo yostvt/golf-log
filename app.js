@@ -512,6 +512,19 @@ function distToLabel(y) {
   if (y <= 250) return "250Y\u4EE5\u5185";
   return "250Y\u8D85";
 }
+function stripEditSnaps(hdObj) {
+  if (!hdObj || typeof hdObj !== "object") return hdObj || {};
+  let changed = false;
+  const out = {};
+  Object.keys(hdObj).forEach((k) => {
+    const h = hdObj[k];
+    if (h && h._edit && h._edit.snap) {
+      out[k] = h._edit.snap;
+      changed = true;
+    } else out[k] = h;
+  });
+  return changed ? out : hdObj;
+}
 function initialCategory(par) {
   return "tee";
 }
@@ -3524,7 +3537,7 @@ function ocrToCanvas(img, scale, sx, sy, sw, sh) {
   return c;
 }
 var OCR_RELAY_URL = "https://golf-log.pages.dev/api/vision";
-var APP_VERSION = "12242228";
+var APP_VERSION = "12250116";
 function haversineKm(lat1, lng1, lat2, lng2) {
   const R = 6371.0088, rad = Math.PI / 180;
   const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
@@ -5878,7 +5891,7 @@ const ManualView = React.memo(ManualViewImpl);
 function GolfTracker() {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i;
   const [view, setView] = useState("home");
-  const [inputMode, setInputMode] = useState("simple");
+  const [inputMode, setInputMode] = useState("detail");
   const [simpleHoleData, setSimpleHoleData] = useState({});
   const [rounds, setRounds] = useState([]);
   const [importedTestData, setImportedTestData] = useState([]);
@@ -5889,6 +5902,9 @@ function GolfTracker() {
   const [storageLoaded, setStorageLoaded] = useState(false);
   const cleanExitRef = useRef(false);
   const [currentRound, setCurrentRound] = useState(null);
+  useEffect(() => {
+    if (!currentRound) setInputMode("detail");
+  }, [currentRound]);
   const [currentHole, setCurrentHole] = useState(1);
   const [holePars, setHolePars] = useState(Array(18).fill(4));
   const [holeData, setHoleData] = useState({});
@@ -6205,7 +6221,7 @@ function GolfTracker() {
             if (parsed.inputMode === "simple") {
               setSimpleHoleData(parsed.simpleHoleData || {});
             } else {
-              setHoleData(parsed.holeData || {});
+              setHoleData(stripEditSnaps(parsed.holeData || {}));
             }
             if (parsed.roundGoal) setRoundGoal(parsed.roundGoal);
             setView("round");
@@ -6359,6 +6375,9 @@ function GolfTracker() {
     setCalcOpen(false);
     setCalcInput("");
     setShotNote("");
+    const pf = undoPrefillRef.current;
+    if (pf && pf.hole === currentHole && pf.n === hd.shots.length) applyShotPrefill(pf.shot, pf.pinM);
+    undoPrefillRef.current = null;
     setShowShotForm(true);
   };
   const recordShot = (optId, clubId = null, remainDist = null, pinDistLabel = null, remainDistRaw = null, pinDistMeters = null) => {
@@ -6398,6 +6417,36 @@ function GolfTracker() {
       nextState = "approach";
     } else {
       nextState = categoryForState(opt.nextState);
+    }
+    undoPrefillRef.current = null;
+    const edCur = holeData[currentHole];
+    const ed = edCur && edCur._edit;
+    if (ed) {
+      const flowSame = shotNextCat(ed.orig) === nextState;
+      if (!flowSame && ed.tail.length > 0) {
+        if (!window.confirm(`\u3053\u306E\u4FEE\u6B63\u3067${ed.idx + 1}\u6253\u76EE\u306E\u6B21\u306E\u30B7\u30E7\u30C3\u30C8\u306E\u7A2E\u985E\u304C\u5909\u308F\u308B\u305F\u3081\u3001\u5F8C\u7D9A\u306E${ed.tail.length}\u30B9\u30C8\u30ED\u30FC\u30AF\u3092\u524A\u9664\u3057\u307E\u3059\u3002\u3088\u308D\u3057\u3044\u3067\u3059\u304B\uFF1F`)) return;
+      }
+      const edShot = __spreadProps(__spreadValues({}, shot), { id: ed.orig.id });
+      const newShots = [...edCur.shots || [], edShot, ...flowSame ? ed.tail : []];
+      const st = recomputeHoleState(newShots);
+      const isPutt = currentCategory === "putt";
+      setHoleData((prev) => {
+        var _a2;
+        return __spreadProps(__spreadValues({}, prev), {
+          [currentHole]: {
+            shots: newShots,
+            state: st,
+            done: st === "done",
+            pinDist: isPutt ? pinDistLabel != null ? pinDistLabel : void 0 : flowSame ? ed.snap.pinDist : void 0,
+            pinDistM: isPutt ? pinDistMeters != null ? pinDistMeters : void 0 : flowSame ? ed.snap.pinDistM : void 0,
+            extraPenalty: (_a2 = prev[currentHole]) == null ? void 0 : _a2.extraPenalty
+          }
+        });
+      });
+      resetShotFormState();
+      if (st === "done" || flowSame) setShowShotForm(false);
+      setTimeout(() => showToast("\u30B9\u30C8\u30ED\u30FC\u30AF\u3092\u4FEE\u6B63\u3057\u307E\u3057\u305F", "basic10"), 150);
+      return;
     }
     setHoleData((prev) => {
       var _a2, _b2, _c2, _d2;
@@ -6463,6 +6512,96 @@ function GolfTracker() {
       setTimeout(() => setCurrentHole((h) => h + 1), 200);
     }
   };
+  const undoPrefillRef = useRef(null);
+  const SHOT_SUB_IDS = ["bad_bunker", "bad_1pen", "bad_ob"];
+  const shotOptOf = (sh) => {
+    var _a2;
+    if (!sh) return null;
+    let o = (_a2 = CATEGORIES[sh.categoryKey]) == null ? void 0 : _a2.options.find((x) => x.id === sh.optionId);
+    if (!o) {
+      const sl = BAD_SUB_OPTIONS[sh.categoryKey] || BAD_SUB_OPTIONS.approach;
+      o = sl == null ? void 0 : sl.find((x) => x.id === sh.optionId);
+    }
+    return o || null;
+  };
+  const shotNextCat = (sh) => {
+    const o = shotOptOf(sh);
+    if (!o) return null;
+    return o.nextState === "done" ? "done" : categoryForState(o.nextState);
+  };
+  const recomputeHoleState = (shots) => {
+    let st = initialCategory(par);
+    for (const sh of shots) {
+      const nc = shotNextCat(sh);
+      if (!nc) continue;
+      st = nc;
+      if (nc === "done") break;
+    }
+    return st;
+  };
+  const resetShotFormState = () => {
+    setSelectedOpt(null);
+    setSelectedClub(null);
+    setPendingOptId(null);
+    setPendingBadSub(false);
+    setPendingClubId(null);
+    setPendingDistStep(false);
+    setNewResultId(null);
+    setNewBadSubId(null);
+    setNewDir(null);
+    setApproachDistVal(100);
+    setPuttDistVal(5);
+    setTeeDistOverride(null);
+    setCalcOpen(false);
+    setCalcInput("");
+    setShotNote("");
+  };
+  const applyShotPrefill = (sh, pinM) => {
+    if (!sh) return;
+    const isSub = SHOT_SUB_IDS.includes(sh.optionId);
+    setNewResultId(isSub ? "bad" : sh.optionId);
+    setNewBadSubId(isSub ? sh.optionId : null);
+    const miss = (sh.categoryKey === "tee" || sh.categoryKey === "approach") && (sh.optionId === "ok" || isSub);
+    setNewDir(sh.dir || (miss ? "NONE" : null));
+    setSelectedClub(sh.club || null);
+    setShotNote(sh.note || "");
+    if (sh.categoryKey === "tee") {
+      const venue = (currentRound == null ? void 0 : currentRound.venueId) ? VENUES.find((v) => v.id === currentRound.venueId) : null;
+      const allH = venue ? getRoundHoles(currentRound) : [];
+      const hInfo = allH[currentHole - 1];
+      const autoY = venue && hInfo ? venue.getYardage(hInfo, currentRound.green, currentRound.tee) : null;
+      setTeeDistOverride(sh.remainDistRaw != null && sh.remainDistRaw !== autoY ? sh.remainDistRaw : null);
+    } else if (sh.categoryKey === "approach") {
+      setApproachDistVal(sh.remainDistRaw != null ? sh.remainDistRaw : 100);
+    } else if (sh.categoryKey === "putt") {
+      setPuttDistVal(pinM != null ? pinM : 5);
+    }
+    setCalcOpen(false);
+    setCalcInput("");
+  };
+  const startShotEdit = (idx) => {
+    const cur = holeData[currentHole];
+    if (!cur || !Array.isArray(cur.shots) || !cur.shots[idx] || cur._edit) return;
+    const snap = __spreadValues({}, cur);
+    const prefix = cur.shots.slice(0, idx);
+    const orig = cur.shots[idx];
+    const tail = cur.shots.slice(idx + 1);
+    const st = recomputeHoleState(prefix);
+    setHoleData((p) => __spreadProps(__spreadValues({}, p), { [currentHole]: { shots: prefix, state: st === "done" ? initialCategory(par) : st, done: false, pinDist: cur.pinDist, pinDistM: cur.pinDistM, extraPenalty: cur.extraPenalty, _edit: { snap, idx, tail, orig } } }));
+    resetShotFormState();
+    applyShotPrefill(orig, cur.pinDistM);
+    undoPrefillRef.current = null;
+    setShowShotForm(true);
+  };
+  const cancelShotEdit = () => {
+    const cur = holeData[currentHole];
+    if (cur && cur._edit && cur._edit.snap) {
+      const snap = cur._edit.snap;
+      setHoleData((p) => __spreadProps(__spreadValues({}, p), { [currentHole]: snap }));
+    }
+    resetShotFormState();
+    setShowShotForm(false);
+  };
   const undoLastShot = () => {
     var _a2;
     const shots = hd.shots;
@@ -6500,6 +6639,9 @@ function GolfTracker() {
       var _a3;
       return __spreadProps(__spreadValues({}, p), { [currentHole]: { shots: prev, state, done: state === "done", pinDist: void 0, extraPenalty: (_a3 = p[currentHole]) == null ? void 0 : _a3.extraPenalty } });
     });
+    const removed = shots[shots.length - 1];
+    undoPrefillRef.current = { hole: currentHole, n: prev.length, shot: removed, pinM: hd.pinDistM };
+    applyShotPrefill(removed, hd.pinDistM);
   };
   const canRecordNew = (() => {
     if (!currentCatDef) return false;
@@ -6616,16 +6758,20 @@ function GolfTracker() {
     setRoundGoal({ type: null, target: 1 });
   };
   const openRoundSettings = () => {
+    var _a2;
     if (!currentRound || !currentRound.venueId) return;
     setRsDraft({
       frontCourse: currentRound.frontCourse,
       backCourse: currentRound.backCourse || null,
       green: currentRound.green,
-      tee: currentRound.tee
+      tee: currentRound.tee,
+      weather: currentRound.weather || "sunny",
+      wind: (_a2 = currentRound.wind) != null ? _a2 : 0
     });
     setShowRoundSettings(true);
   };
   const applyRoundSettings = () => {
+    var _a2;
     if (!currentRound || !rsDraft) return;
     const frontChanged = rsDraft.frontCourse !== currentRound.frontCourse;
     const backChanged = (rsDraft.backCourse || null) !== (currentRound.backCourse || null);
@@ -6645,7 +6791,7 @@ function GolfTracker() {
       showToast("\u8A2D\u5B9A\u3092\u5909\u66F4\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F", "basic7");
       return;
     }
-    setCurrentRound(res.round);
+    setCurrentRound(__spreadProps(__spreadValues({}, res.round), { weather: rsDraft.weather || res.round.weather, wind: (_a2 = rsDraft.wind) != null ? _a2 : res.round.wind }));
     setHolePars(res.holePars);
     if (inputMode === "detail" && res.holeData) setHoleData(res.holeData);
     if (inputMode === "simple" && res.courseChanged) {
@@ -6720,6 +6866,7 @@ function GolfTracker() {
   }, [currentRound, inputMode, holePars, currentHole, holeData, simpleHoleData, roundGoal, storageLoaded]);
   const finishRound = () => {
     var _a2, _b2;
+    const holeDataState__ = holeData;
     const upsertRound = (rec) => setRounds((prev) => {
       const idx = prev.findIndex((x) => x.id === rec.id);
       if (idx >= 0) {
@@ -6745,12 +6892,13 @@ function GolfTracker() {
       setCurrentRound(null);
       setSimpleHoleData({});
     } else {
-      const shots = Object.values(holeData).flatMap((h) => h.shots);
-      const completedHoles = Object.values(holeData).filter((h) => h.done).length;
+      const holeData2 = stripEditSnaps(holeDataState__);
+      const shots = Object.values(holeData2).flatMap((h) => h.shots);
+      const completedHoles = Object.values(holeData2).filter((h) => h.done).length;
       isComplete = completedHoles >= holePars.length;
-      totalScore2 = Object.values(holeData).reduce((a, h) => a + h.shots.reduce((s, sh) => s + sh.shotCount, 0) + (h.extraPenalty || 0), 0);
-      const derivedSimple = deriveSimpleHoleData(holeData, holePars);
-      upsertRound(__spreadProps(__spreadValues({}, currentRound), { shots, holePars: [...holePars], holeData: __spreadValues({}, holeData), simpleHoleData: derivedSimple, inputMode: "detail", isComplete, hcp: frozenHcp }));
+      totalScore2 = Object.values(holeData2).reduce((a, h) => a + h.shots.reduce((s, sh) => s + sh.shotCount, 0) + (h.extraPenalty || 0), 0);
+      const derivedSimple = deriveSimpleHoleData(holeData2, holePars);
+      upsertRound(__spreadProps(__spreadValues({}, currentRound), { shots, holePars: [...holePars], holeData: __spreadValues({}, holeData2), simpleHoleData: derivedSimple, inputMode: "detail", isComplete, hcp: frozenHcp }));
       cleanExitRef.current = true;
       setCurrentRound(null);
       setHoleData({});
@@ -7149,7 +7297,7 @@ function GolfTracker() {
     setHolePars(p.holePars || Array(18).fill(4));
     setCurrentHole(p.currentHole || 1);
     if (p.inputMode === "simple") setSimpleHoleData(p.simpleHoleData || {});
-    else setHoleData(p.holeData || {});
+    else setHoleData(stripEditSnaps(p.holeData || {}));
     if (p.roundGoal) setRoundGoal(p.roundGoal);
     setView("round");
     showToast("\u5165\u529B\u4E2D\u30C7\u30FC\u30BF\u3092\u5FA9\u5143\u3057\u307E\u3057\u305F", "basic10");
@@ -8935,35 +9083,17 @@ function GolfTracker() {
     })() : /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right", lineHeight: 1 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: "3px", justifyContent: "flex-end" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "26px", fontWeight: "900", color: "#cbd5e1" } }, "0"), /* @__PURE__ */ React.createElement("span", { style: { fontSize: "12px", color: "#94a3b8", fontWeight: "600" } }, "\u6253"))), hd.done && /* @__PURE__ */ React.createElement("span", { style: S.pill("#16a34a") }, "\u2713 \u5B8C\u4E86"), hd.done && /* @__PURE__ */ React.createElement(
       "button",
       {
-        onClick: () => {
-          const shots = hd.shots;
-          if (!shots.length) return;
-          const prev = shots.slice(0, -1);
-          let state = initialCategory(par);
-          let strokes = 0;
-          for (const sh of prev) {
-            const cat = CATEGORIES[sh.categoryKey];
-            const opt = cat == null ? void 0 : cat.options.find((o) => o.id === sh.optionId);
-            if (!opt) continue;
-            strokes += opt.shotCount + (opt.penaltyCount || 0);
-            if (opt.nextState === "done") {
-              state = "done";
-              break;
-            }
-            state = categoryForState(opt.nextState, par, strokes + 1);
-          }
-          setHoleData((p) => {
-            var _a3;
-            return __spreadProps(__spreadValues({}, p), { [currentHole]: { shots: prev, state, done: false, pinDist: void 0, extraPenalty: (_a3 = p[currentHole]) == null ? void 0 : _a3.extraPenalty } });
-          });
-        },
+        onClick: () => startShotEdit(hd.shots.length - 1),
         style: { padding: "2px 9px", borderRadius: "20px", background: "rgba(245,158,11,0.10)", color: "#d97706", border: "1px solid rgba(245,158,11,0.30)", fontSize: "11px", fontWeight: "700", cursor: "pointer" }
       },
       "\u4FEE\u6B63"
     ))), yard && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "10px", marginTop: "5px", fontSize: "10px", flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { color: "#d97706", fontWeight: "700" } }, [greenLabel, teeLabel].filter(Boolean).join("\u3000"), " ", yard, "y")));
   })(), hd.shots.map((s, i) => {
     const c = COLOR_MAP[s.color] || COLOR_MAP.gray;
-    return /* @__PURE__ */ React.createElement("div", { key: s.id, style: { display: "flex", alignItems: "center", gap: "9px", padding: "9px 11px", borderRadius: "8px", background: "#f8fafc", border: "1px solid rgba(255,255,255,0.055)", marginBottom: "6px" } }, /* @__PURE__ */ React.createElement("div", { style: { width: "22px", height: "22px", borderRadius: "50%", background: "#f1f5f9", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: "800", color: "#64748b", flexShrink: 0 } }, hd.shots.slice(0, i).reduce((a, sh) => a + sh.shotCount, i > 0 ? 1 + (hd.extraPenalty || 0) : 1)), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { fontWeight: "700", fontSize: "13px", color: c.text } }, s.optionLabel), s.remainDist && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", fontWeight: "700", color: "#fbbf24", background: "rgba(251,191,36,0.1)", padding: "1px 6px", borderRadius: "4px" } }, s.remainDistRaw != null ? s.remainDistRaw + (s.categoryKey === "putt" ? "m" : "Y") : s.remainDist), s.club && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", fontWeight: "700", color: "#0ea5e9", background: "rgba(14,165,233,0.12)", padding: "1px 6px", borderRadius: "4px" } }, clubLabel(s.club)), s.dir && SHOT_DIR_LABEL[s.dir] && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", fontWeight: "700", color: "#a16207", background: "rgba(161,98,7,0.08)", border: "1px solid rgba(234,179,8,0.45)", padding: "0 6px", borderRadius: "4px", display: "inline-flex", alignItems: "center", gap: "3px" } }, /* @__PURE__ */ React.createElement("svg", { width: "10", height: "10", viewBox: "0 0 14 14", style: { transform: "rotate(" + ((SHOT_DIR_GRID.find((g) => g.k === s.dir) || {}).deg || 0) + "deg)" }, "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M7 12 L7 2 M3 6 L7 2 L11 6", stroke: "currentColor", strokeWidth: "2", fill: "none", strokeLinecap: "round", strokeLinejoin: "round" })), SHOT_DIR_LABEL[s.dir])), s.penaltyCount > 0 && /* @__PURE__ */ React.createElement("div", { style: { color: "#b91c1c", fontSize: "10px" } }, "\uFF08+", s.penaltyCount, "\u7F70\u30FB\u8A08", s.shotCount, "\u6253\u6D88\u8CBB\uFF09"), s.shotCount > 1 && !s.penaltyCount && s.categoryKey === "putt" && /* @__PURE__ */ React.createElement("div", { style: { color: "#475569", fontSize: "10px" } }, "\uFF08", s.shotCount, "\u6253\u5206\uFF09"), s.note && /* @__PURE__ */ React.createElement("div", { style: { color: "#94a3b8", fontSize: "10px" } }, s.note)), /* @__PURE__ */ React.createElement("div", { style: { fontWeight: "800", fontSize: "13px", flexShrink: 0, color: s.quality !== void 0 ? s.quality === "\u25CB" ? "#16a34a" : s.quality === "\u25B3" ? "#fbbf24" : "#94a3b8" : scoreColor(s.score) } }, s.quality !== void 0 ? s.quality : fmt(s.score)));
+    return /* @__PURE__ */ React.createElement("div", { key: s.id, onClick: () => startShotEdit(i), role: "button", title: "\u30BF\u30C3\u30D7\u3067\u4FEE\u6B63", style: { display: "flex", alignItems: "center", gap: "9px", padding: "9px 11px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0", marginBottom: "6px", cursor: "pointer" } }, /* @__PURE__ */ React.createElement("div", { style: { width: "22px", height: "22px", borderRadius: "50%", background: "#f1f5f9", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: "800", color: "#64748b", flexShrink: 0 } }, hd.shots.slice(0, i).reduce((a, sh) => a + sh.shotCount, i > 0 ? 1 + (hd.extraPenalty || 0) : 1)), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, (() => {
+      const dTxt = s.categoryKey === "putt" ? hd.pinDistM != null ? hd.pinDistM + "m" : hd.pinDist ? String(hd.pinDist).replace("m\u4EE5\u5185", "m").replace("m\u8D85", "m+") : null : s.remainDistRaw != null ? s.remainDistRaw + "Y" : s.remainDist;
+      return dTxt ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: "12px", fontWeight: "700", color: "#d97706", background: "rgba(251,191,36,0.1)", padding: "1px 6px", borderRadius: "4px" } }, dTxt) : null;
+    })(), (s.club || s.categoryKey === "putt") && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "12px", fontWeight: "700", color: "#0ea5e9", background: "rgba(14,165,233,0.12)", padding: "1px 6px", borderRadius: "4px" } }, s.club ? clubLabel(s.club) : "PT"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: "800", fontSize: "13px", color: c.text } }, s.optionLabel), s.dir && SHOT_DIR_LABEL[s.dir] && /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", fontWeight: "700", color: "#a16207", background: "rgba(161,98,7,0.08)", border: "1px solid rgba(234,179,8,0.45)", padding: "0 6px", borderRadius: "4px", display: "inline-flex", alignItems: "center", gap: "3px" } }, /* @__PURE__ */ React.createElement("svg", { width: "10", height: "10", viewBox: "0 0 14 14", style: { transform: "rotate(" + ((SHOT_DIR_GRID.find((g) => g.k === s.dir) || {}).deg || 0) + "deg)" }, "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M7 12 L7 2 M3 6 L7 2 L11 6", stroke: "currentColor", strokeWidth: "2", fill: "none", strokeLinecap: "round", strokeLinejoin: "round" })), SHOT_DIR_LABEL[s.dir])), s.penaltyCount > 0 && /* @__PURE__ */ React.createElement("div", { style: { color: "#b91c1c", fontSize: "10px" } }, "\uFF08+", s.penaltyCount, "\u7F70\u30FB\u8A08", s.shotCount, "\u6253\u6D88\u8CBB\uFF09"), s.shotCount > 1 && !s.penaltyCount && s.categoryKey === "putt" && /* @__PURE__ */ React.createElement("div", { style: { color: "#475569", fontSize: "10px" } }, "\uFF08", s.shotCount, "\u6253\u5206\uFF09"), s.note && /* @__PURE__ */ React.createElement("div", { style: { color: "#94a3b8", fontSize: "10px" } }, s.note)), /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true", style: { flexShrink: 0, fontSize: "11px", color: "#cbd5e1" } }, "\u270E"));
   }), hd.shots.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { color: "#1e293b", fontSize: "12px", textAlign: "center", padding: "10px 0" } }, "\u3053\u306E\u30DB\u30FC\u30EB\u306F\u307E\u3060\u8A18\u9332\u304C\u3042\u308A\u307E\u305B\u3093"), (hd.extraPenalty || 0) > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "9px", padding: "9px 11px", borderRadius: "8px", background: "rgba(185,28,28,0.06)", border: "1px solid rgba(185,28,28,0.25)", marginBottom: "6px" } }, /* @__PURE__ */ React.createElement("div", { style: { width: "22px", height: "22px", borderRadius: "50%", background: "rgba(185,28,28,0.10)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", flexShrink: 0 } }, "\u26A0\uFE0F"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("span", { style: { fontWeight: "700", fontSize: "13px", color: "#b91c1c" } }, "\u305D\u306E\u4ED6\u30DA\u30CA\u30EB\u30C6\u30A3"), /* @__PURE__ */ React.createElement("div", { style: { color: "#b91c1c", fontSize: "10px" } }, "\uFF08+", hd.extraPenalty, "\u7F70\u6253\uFF09")), /* @__PURE__ */ React.createElement("div", { style: { fontWeight: "800", fontSize: "13px", color: "#b91c1c" } }, "\xD7")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", marginTop: "10px" } }, !hd.done && currentCatDef ? /* @__PURE__ */ React.createElement(
     "button",
     {
@@ -8982,7 +9112,7 @@ function GolfTracker() {
     },
     /* @__PURE__ */ React.createElement("span", { style: { fontSize: "13px", color: "#fbbf24", fontWeight: "700" } }, "\u6B21: ", currentCatDef.label),
     /* @__PURE__ */ React.createElement("span", { style: { fontSize: "12px", color: "#94a3b8", fontWeight: "600" } }, totalStrokes + 1, "\u6253\u76EE \u203A")
-  ) : hd.done ? /* @__PURE__ */ React.createElement(React.Fragment, null, currentHole > 1 && /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("secondary")), { padding: "10px 14px", fontSize: "12px" }), onClick: () => setCurrentHole((h) => h - 1) }, "\u2039 \u524D\u306E\u30DB\u30FC\u30EB"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, textAlign: "center", padding: "12px", color: "#16a34a", fontSize: "13px", fontWeight: "700" } }, "\u30DB\u30FC\u30EB\u5B8C\u4E86", (hd.pinDistM != null || hd.pinDist) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "10px", color: "#0ea5e9", fontWeight: "600", marginTop: "2px" } }, hd.pinDistM != null ? hd.pinDistM + "m" : hd.pinDist)), currentHole < holePars.length ? /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("primary")), { padding: "10px 14px", fontSize: "12px" }), onClick: () => setCurrentHole((h) => h + 1) }, "\u6B21\u306E\u30DB\u30FC\u30EB \u203A") : /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("danger")), { padding: "10px 18px", fontSize: "13px", fontWeight: "800" }), onClick: handleDetailFinishClick }, "\u30E9\u30A6\u30F3\u30C9\u7D42\u4E86")) : null, !hd.done && hd.shots.length > 0 && /* @__PURE__ */ React.createElement("button", { style: S.btn("undo"), onClick: undoLastShot }, "\u21A9 \u53D6\u6D88"))), showExtraPenaltyModal && /* @__PURE__ */ React.createElement(
+  ) : hd.done ? /* @__PURE__ */ React.createElement(React.Fragment, null, currentHole > 1 && /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("secondary")), { padding: "10px 14px", fontSize: "12px" }), onClick: () => setCurrentHole((h) => h - 1) }, "\u2039 \u524D\u306E\u30DB\u30FC\u30EB"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, textAlign: "center", padding: "12px", color: "#16a34a", fontSize: "13px", fontWeight: "700" } }, "\u30DB\u30FC\u30EB\u5B8C\u4E86"), currentHole < holePars.length ? /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("primary")), { padding: "10px 14px", fontSize: "12px" }), onClick: () => setCurrentHole((h) => h + 1) }, "\u6B21\u306E\u30DB\u30FC\u30EB \u203A") : /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("danger")), { padding: "10px 18px", fontSize: "13px", fontWeight: "800" }), onClick: handleDetailFinishClick }, "\u30E9\u30A6\u30F3\u30C9\u7D42\u4E86")) : null, !hd.done && hd.shots.length > 0 && /* @__PURE__ */ React.createElement("button", { style: S.btn("undo"), onClick: undoLastShot }, "\u21A9 \u53D6\u6D88"))), showExtraPenaltyModal && /* @__PURE__ */ React.createElement(
     "div",
     {
       style: {
@@ -9781,7 +9911,7 @@ function GolfTracker() {
     const rsVenue = VENUES.find((v) => v.id === currentRound.venueId);
     if (!rsVenue) return null;
     const rsBtn = (sel) => ({ flex: 1, minWidth: "80px", padding: "12px", borderRadius: "9px", border: sel ? "2px solid #16a34a" : "1px solid #e2e8f0", background: sel ? "rgba(22,163,74,0.10)" : "#f8fafc", cursor: "pointer", fontWeight: "700", fontSize: "12px", color: "#1e293b" });
-    return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { onClick: () => setShowRoundSettings(false), style: { position: "fixed", inset: 0, background: "rgba(15,23,42,0.30)", zIndex: 190 } }), /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", left: 0, right: 0, bottom: 0, background: "#ffffff", borderRadius: "18px 18px 0 0", padding: "18px 16px calc(env(safe-area-inset-bottom) + 24px)", zIndex: 200, maxWidth: "480px", margin: "0 auto", boxShadow: "0 -6px 24px rgba(0,0,0,0.18)", maxHeight: "80vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "13px", fontWeight: "800", color: "#1e293b", marginBottom: "4px" } }, "\u30E9\u30A6\u30F3\u30C9\u8A2D\u5B9A\u306E\u5909\u66F4"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "10px", color: "#94a3b8", marginBottom: "12px" } }, "\u5165\u529B\u6E08\u307F\u30B9\u30B3\u30A2\u306F\u4FDD\u6301\u3055\u308C\u307E\u3059\u3002\u30B3\u30FC\u30B9\u5909\u66F4\u6642\u306F\u30D1\u30FC\u30FB\u8DDD\u96E2\u3092\u65B0\u30B3\u30FC\u30B9\u3067\u518D\u69CB\u7BC9\u3057\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u524D\u534A\u30B3\u30FC\u30B9"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.subCourses.map((sc) => /* @__PURE__ */ React.createElement("button", { key: sc.name, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { frontCourse: sc.name })), style: rsBtn(rsDraft.frontCourse === sc.name) }, sc.name))), currentRound.backCourse != null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u5F8C\u534A\u30B3\u30FC\u30B9"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.subCourses.map((sc) => /* @__PURE__ */ React.createElement("button", { key: sc.name, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { backCourse: sc.name })), style: rsBtn(rsDraft.backCourse === sc.name) }, sc.name)))) : /* @__PURE__ */ React.createElement("div", { style: { fontSize: "11px", color: "#94a3b8", marginBottom: "14px" } }, "9H\u30E9\u30A6\u30F3\u30C9\u306E\u305F\u3081\u5F8C\u534A\u30B3\u30FC\u30B9\u306F\u3042\u308A\u307E\u305B\u3093"), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u30B0\u30EA\u30FC\u30F3"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.greens.map((g) => /* @__PURE__ */ React.createElement("button", { key: g.id, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { green: g.id })), style: rsBtn(rsDraft.green === g.id) }, g.label))), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u30C6\u30A3\u30FC"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "18px" } }, rsVenue.tees.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { tee: t.id })), style: rsBtn(rsDraft.tee === t.id) }, t.label))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "10px" } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setShowRoundSettings(false), style: { flex: 1, padding: "12px", borderRadius: "9px", border: "1px solid #e2e8f0", background: "#f1f5f9", color: "#475569", fontWeight: "700", fontSize: "13px", cursor: "pointer" } }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), /* @__PURE__ */ React.createElement("button", { onClick: applyRoundSettings, style: { flex: 1, padding: "12px", borderRadius: "9px", border: "none", background: "linear-gradient(135deg,#34d399,#60a5fa)", color: "#f8fafc", fontWeight: "700", fontSize: "13px", cursor: "pointer" } }, "\u5909\u66F4\u3092\u4FDD\u5B58"))));
+    return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { onClick: () => setShowRoundSettings(false), style: { position: "fixed", inset: 0, background: "rgba(15,23,42,0.30)", zIndex: 190 } }), /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", left: 0, right: 0, bottom: 0, background: "#ffffff", borderRadius: "18px 18px 0 0", padding: "18px 16px calc(env(safe-area-inset-bottom) + 24px)", zIndex: 200, maxWidth: "480px", margin: "0 auto", boxShadow: "0 -6px 24px rgba(0,0,0,0.18)", maxHeight: "80vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "13px", fontWeight: "800", color: "#1e293b", marginBottom: "4px" } }, "\u30E9\u30A6\u30F3\u30C9\u8A2D\u5B9A\u306E\u5909\u66F4"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "10px", color: "#94a3b8", marginBottom: "12px" } }, "\u5165\u529B\u6E08\u307F\u30B9\u30B3\u30A2\u306F\u4FDD\u6301\u3055\u308C\u307E\u3059\u3002\u30B3\u30FC\u30B9\u5909\u66F4\u6642\u306F\u30D1\u30FC\u30FB\u8DDD\u96E2\u3092\u65B0\u30B3\u30FC\u30B9\u3067\u518D\u69CB\u7BC9\u3057\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u524D\u534A\u30B3\u30FC\u30B9"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.subCourses.map((sc) => /* @__PURE__ */ React.createElement("button", { key: sc.name, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { frontCourse: sc.name })), style: rsBtn(rsDraft.frontCourse === sc.name) }, sc.name))), currentRound.backCourse != null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u5F8C\u534A\u30B3\u30FC\u30B9"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.subCourses.map((sc) => /* @__PURE__ */ React.createElement("button", { key: sc.name, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { backCourse: sc.name })), style: rsBtn(rsDraft.backCourse === sc.name) }, sc.name)))) : /* @__PURE__ */ React.createElement("div", { style: { fontSize: "11px", color: "#94a3b8", marginBottom: "14px" } }, "9H\u30E9\u30A6\u30F3\u30C9\u306E\u305F\u3081\u5F8C\u534A\u30B3\u30FC\u30B9\u306F\u3042\u308A\u307E\u305B\u3093"), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u30B0\u30EA\u30FC\u30F3"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.greens.map((g) => /* @__PURE__ */ React.createElement("button", { key: g.id, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { green: g.id })), style: rsBtn(rsDraft.green === g.id) }, g.label))), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u30C6\u30A3\u30FC"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" } }, rsVenue.tees.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { tee: t.id })), style: rsBtn(rsDraft.tee === t.id) }, t.label))), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u5929\u6C17"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "6px", marginBottom: "14px" } }, [{ id: "sunny", label: "\u2600\uFE0F \u6674\u308C" }, { id: "cloudy", label: "\u2601\uFE0F \u66C7\u308A" }, { id: "rainy", label: "\u{1F327}\uFE0F \u96E8" }, { id: "snowy", label: "\u2744\uFE0F \u96EA" }].map((w) => /* @__PURE__ */ React.createElement("button", { key: w.id, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { weather: w.id })), style: __spreadProps(__spreadValues({}, rsBtn(rsDraft.weather === w.id)), { minWidth: 0, padding: "10px 4px", fontSize: "12px" }) }, w.label))), /* @__PURE__ */ React.createElement("label", { style: S.lbl }, "\u98A8\u306E\u5F37\u3055"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "5px", marginBottom: "18px" } }, [{ val: 0, sub: "0\u301C1" }, { val: 1, sub: "1\u301C3" }, { val: 2, sub: "3\u301C5" }, { val: 3, sub: "5\u301C8" }, { val: 4, sub: "8\u301C12" }, { val: 5, sub: "12\u301C" }].map((w) => /* @__PURE__ */ React.createElement("button", { key: w.val, onClick: () => setRsDraft((p) => __spreadProps(__spreadValues({}, p), { wind: w.val })), style: __spreadProps(__spreadValues({}, rsBtn(rsDraft.wind === w.val)), { minWidth: 0, padding: "8px 2px", display: "flex", flexDirection: "column", alignItems: "center", gap: "1px" }) }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "13px", fontWeight: "700" } }, w.val), /* @__PURE__ */ React.createElement("span", { style: { fontSize: "9px", fontWeight: "600", opacity: 0.75, whiteSpace: "nowrap" } }, w.sub, "m/s")))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "10px" } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setShowRoundSettings(false), style: { flex: 1, padding: "12px", borderRadius: "9px", border: "1px solid #e2e8f0", background: "#f1f5f9", color: "#475569", fontWeight: "700", fontSize: "13px", cursor: "pointer" } }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), /* @__PURE__ */ React.createElement("button", { onClick: applyRoundSettings, style: { flex: 1, padding: "12px", borderRadius: "9px", border: "none", background: "linear-gradient(135deg,#34d399,#60a5fa)", color: "#f8fafc", fontWeight: "700", fontSize: "13px", cursor: "pointer" } }, "\u5909\u66F4\u3092\u4FDD\u5B58"))));
   })(), showShotForm && currentCatDef && (() => {
     const teeVenue = (currentRound == null ? void 0 : currentRound.venueId) ? VENUES.find((v) => v.id === currentRound.venueId) : null;
     const teeAllH = teeVenue ? getRoundHoles(currentRound) : [];
@@ -9797,7 +9927,10 @@ function GolfTracker() {
     const badSubOpts = BAD_SUB_OPTIONS[currentCategory] || BAD_SUB_OPTIONS.approach;
     return /* @__PURE__ */ React.createElement("div", { style: S.modal, onClick: (e) => {
       if (e.target !== e.currentTarget) return;
-      if (!calcOpen) setShowShotForm(false);
+      if (!calcOpen) {
+        if (hd._edit) cancelShotEdit();
+        else setShowShotForm(false);
+      }
     } }, /* @__PURE__ */ React.createElement("style", null, SLIDER_CSS), /* @__PURE__ */ React.createElement("div", { style: __spreadProps(__spreadValues({}, S.modalBox), {
       padding: 0,
       display: "flex",
@@ -9829,10 +9962,9 @@ function GolfTracker() {
         "\u26A0\uFE0F ",
         ep > 0 ? `+${ep}` : "+\u30DA\u30CA"
       );
-    })(), hd.shots.length === 0 ? /* @__PURE__ */ React.createElement("button", { style: S.btn("ghost"), onClick: () => setShowShotForm(false) }, "\u30AD\u30E3\u30F3\u30BB\u30EB") : /* @__PURE__ */ React.createElement("button", { style: S.btn("ghost"), onClick: () => {
+    })(), hd._edit ? /* @__PURE__ */ React.createElement("button", { style: __spreadProps(__spreadValues({}, S.btn("ghost")), { color: "#d97706", fontWeight: "700" }), onClick: cancelShotEdit }, "\u4FEE\u6B63\u3092\u53D6\u308A\u6D88\u3059") : hd.shots.length === 0 ? /* @__PURE__ */ React.createElement("button", { style: S.btn("ghost"), onClick: () => setShowShotForm(false) }, "\u30AD\u30E3\u30F3\u30BB\u30EB") : /* @__PURE__ */ React.createElement("button", { style: S.btn("ghost"), onClick: () => {
       undoLastShot();
-      setShotNote("");
-    } }, "\u623B\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "12px", color: "#fbbf24", fontWeight: "600" } }, totalStrokes + 1, "\u6253\u76EE \u2014 ", currentCatDef.label)), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, overflowY: "auto", padding: "12px 16px 8px" } }, /* @__PURE__ */ React.createElement("div", { style: { marginBottom: "14px" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "12px", fontWeight: "700", color: "#94a3b8", marginBottom: "7px" } }, "\u6B8B\u308A\u8DDD\u96E2 ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", color: "#f87171", fontWeight: "700", background: "rgba(239,68,68,0.1)", padding: "1px 5px", borderRadius: "4px", marginLeft: "4px" } }, "\u5FC5\u9808")), currentCategory === "tee" ? (
+    } }, "\u623B\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "12px", color: "#fbbf24", fontWeight: "600" } }, totalStrokes + 1, "\u6253\u76EE \u2014 ", currentCatDef.label, hd._edit && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "6px", fontSize: "10px", fontWeight: "800", color: "#d97706", background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.35)", borderRadius: "4px", padding: "1px 6px" } }, "\u4FEE\u6B63\u4E2D"))), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, overflowY: "auto", padding: "12px 16px 8px" } }, /* @__PURE__ */ React.createElement("div", { style: { marginBottom: "14px" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "12px", fontWeight: "700", color: "#94a3b8", marginBottom: "7px" } }, "\u6B8B\u308A\u8DDD\u96E2 ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: "10px", color: "#f87171", fontWeight: "700", background: "rgba(239,68,68,0.1)", padding: "1px 5px", borderRadius: "4px", marginLeft: "4px" } }, "\u5FC5\u9808")), currentCategory === "tee" ? (
       /* ティ：電卓入力（自動取得＋上書き可） */
       /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(
         "div",
@@ -10043,7 +10175,7 @@ function GolfTracker() {
           boxShadow: canRecordNew ? "0 4px 18px rgba(52,211,153,0.25)" : "none"
         }
       },
-      "\u8A18\u9332\u3059\u308B"
+      hd._edit ? "\u4FEE\u6B63\u3092\u78BA\u5B9A" : "\u8A18\u9332\u3059\u308B"
     ))));
   })(), showPinDistStep && /* @__PURE__ */ React.createElement(PinDistModal, { holeNumLabel: getDisplayHoleNum(currentHole), onSelect: savePinDistAndAdvance }), showExportModal && /* @__PURE__ */ React.createElement(ExportModal, { roundsCount: rounds.length, exportJson, onClose: () => {
     setShowExportModal(false);
